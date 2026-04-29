@@ -1,0 +1,185 @@
+import os
+from flask import Flask, request, jsonify, render_template_string
+import google.generativeai as genai
+
+# --- CONFIGURATION ---
+# Yahan apni Gemini API Key daal (Google AI Studio se milegi)
+API_KEY = "YOUR_GEMINI_API_KEY_HERE"
+genai.configure(api_key=API_KEY)
+model = genai.GenerativeModel('gemini-1.5-flash')
+
+app = Flask(__name__)
+
+# --- HTML/CSS/JS AS A STRING ---
+HTML_CODE = """
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Study Buddy - Pomodoro</title>
+    <style>
+        :root { --primary: #ff4b2b; --bg: #1a1a2e; --text: #ffffff; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
+        .container { background: #16213e; padding: 30px; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,0.5); width: 90%; max-width: 500px; text-align: center; }
+        .timer-display { font-size: 4rem; font-weight: bold; margin: 20px 0; color: var(--primary); text-shadow: 0 0 15px rgba(255, 75, 43, 0.4); }
+        .controls button { padding: 12px 25px; font-size: 1rem; border: none; border-radius: 10px; cursor: pointer; transition: 0.3s; margin: 5px; font-weight: bold; }
+        .start-btn { background: var(--primary); color: white; }
+        .reset-btn { background: #4e4e6a; color: white; }
+        
+        .ai-section { margin-top: 30px; border-top: 1px solid #2c2c54; padding-top: 20px; text-align: left; }
+        .chat-window { height: 150px; overflow-y: auto; background: #0f3460; padding: 10px; border-radius: 10px; margin-bottom: 15px; font-size: 0.9rem; border: 1px solid #1a1a2e; }
+        .input-group { display: flex; flex-direction: column; gap: 10px; }
+        input[type="text"] { padding: 12px; border-radius: 8px; border: none; background: #1a1a2e; color: white; }
+        .action-btns { display: flex; gap: 5px; flex-wrap: wrap; }
+        .action-btns button { flex: 1; padding: 10px; border-radius: 8px; border: none; cursor: pointer; font-size: 0.8rem; background: #007bff; color: white; }
+        #preview { max-width: 100%; border-radius: 10px; margin-top: 10px; display: none; }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+        <h1>Focus Zone</h1>
+        
+        <div class="timer-display" id="timer">25:00</div>
+        <div class="controls">
+            <button class="start-btn" onclick="toggleTimer()" id="mainBtn">Shuru Karein</button>
+            <button class="reset-btn" onclick="resetTimer()">Reset</button>
+        </div>
+
+        <div class="ai-section">
+            <h3>Hinglish Study AI</h3>
+            <div class="chat-window" id="chat">
+                <p style="color: #888;">AI: Bhai, koi doubt hai? Voice, text ya photo se poocho!</p>
+            </div>
+            
+            <div class="input-group">
+                <input type="text" id="userInput" placeholder="Yahan apna sawal likho...">
+                <input type="file" id="imageInput" accept="image/*" onchange="previewImage()">
+                <img id="preview">
+                
+                <div class="action-btns">
+                    <button onclick="startVoice()" style="background: #28a745;">🎤 Bol Kar Poocho</button>
+                    <button onclick="sendToAI()" style="background: var(--primary);">Bhejo</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let timeLeft = 25 * 60;
+        let timerId = null;
+
+        function updateTimer() {
+            let m = Math.floor(timeLeft / 60);
+            let s = timeLeft % 60;
+            document.getElementById('timer').innerText = `${m}:${s < 10 ? '0' : ''}${s}`;
+        }
+
+        function toggleTimer() {
+            if (timerId) {
+                clearInterval(timerId);
+                timerId = null;
+                document.getElementById('mainBtn').innerText = "Resume";
+            } else {
+                document.getElementById('mainBtn').innerText = "Pause";
+                timerId = setInterval(() => {
+                    timeLeft--;
+                    updateTimer();
+                    if (timeLeft <= 0) {
+                        clearInterval(timerId);
+                        alert("Break time! Thoda rest kar lo.");
+                    }
+                }, 1000);
+            }
+        }
+
+        function resetTimer() {
+            clearInterval(timerId);
+            timerId = null;
+            timeLeft = 25 * 60;
+            updateTimer();
+            document.getElementById('mainBtn').innerText = "Shuru Karein";
+        }
+
+        // Voice Recognition
+        function startVoice() {
+            const recognition = new (window.SpeechRecognition || window.webkitSpeechRecognition)();
+            recognition.lang = 'hi-IN';
+            recognition.start();
+            recognition.onresult = (e) => {
+                document.getElementById('userInput').value = e.results[0][0].transcript;
+            };
+        }
+
+        function previewImage() {
+            const file = document.getElementById('imageInput').files[0];
+            const preview = document.getElementById('preview');
+            if (file) {
+                preview.src = URL.createObjectURL(file);
+                preview.style.display = 'block';
+            }
+        }
+
+        // AI Logic
+        async function sendToAI() {
+            const text = document.getElementById('userInput').value;
+            const file = document.getElementById('imageInput').files[0];
+            const chat = document.getElementById('chat');
+
+            if (!text && !file) return;
+
+            chat.innerHTML += `<p><b>Tu:</b> ${text || 'Image bhej raha hoon...'}</p>`;
+            
+            const formData = new FormData();
+            formData.append('text', text);
+            if (file) formData.append('image', file);
+
+            try {
+                const response = await fetch('/ask-ai', { method: 'POST', body: formData });
+                const data = await response.json();
+                chat.innerHTML += `<p style="color: #00d4ff;"><b>AI:</b> ${data.reply}</p>`;
+                chat.scrollTop = chat.scrollHeight;
+            } catch (err) {
+                chat.innerHTML += `<p style="color: red;">Error: Bhai network ya key check kar!</p>`;
+            }
+            
+            // Clean up
+            document.getElementById('userInput').value = '';
+            document.getElementById('imageInput').value = '';
+            document.getElementById('preview').style.display = 'none';
+        }
+    </script>
+</body>
+</html>
+"""
+
+# --- BACKEND ROUTES ---
+
+@app.route('/')
+def index():
+    return render_template_string(HTML_CODE)
+
+@app.route('/ask-ai', methods=['POST'])
+def ask_ai():
+    query = request.form.get('text', 'Is image ko samjhao.')
+    image = request.files.get('image')
+    
+    # AI System Prompt
+    system_prompt = "Tum ek friendly student mentor ho. User ko 'bhai' ya 'dost' keh kar address karo. Hinglish mein baat karo. Coding, science aur maths ke doubts solve karo."
+    
+    content = [system_prompt, query]
+    
+    if image:
+        img_data = image.read()
+        image_parts = [{"mime_type": image.content_type, "data": img_data}]
+        content.append(image_parts[0])
+
+    try:
+        response = model.generate_content(content)
+        return jsonify({"reply": response.text})
+    except Exception as e:
+        return jsonify({"reply": f"Bhai error aa gaya: {str(e)}"})
+
+if __name__ == '__main__':
+    app.run(debug=True, port=5000)
